@@ -1,0 +1,13 @@
+# 打包产物
+debian-riva*.img
+*.img.gz
+
+# 临时挂载点 / 生成出来的 rootfs
+rootfs/
+mnt/
+loop/
+
+# 编辑器
+*~
+.DS_Store
+.vscode/

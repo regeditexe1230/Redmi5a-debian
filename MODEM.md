@@ -183,7 +183,9 @@ qcom-q6v5-mss 4080000.remoteproc: fatal error received:
 ```
 
 恢复后 `state` 回到 `running`，但注册会掉成 `not-registered-searching`，需要再跑一次 `msm8916-modem-up.sh`。
-怀疑是 kernel 侧 `qcom_memshare` 对 modem 的请求回复了零长度包（dmesg 里有 `memshare: Got a request from unknown client (id=1, proc=0)`），modem 固件解析该包时直接 assert。要根治得改内核或补 DT 里的 memshare 客户端描述。
+一开始怀疑是 kernel 侧 `qcom_memshare` 对 modem 的请求回复了零长度包（dmesg 里有 `memshare: Got a request from unknown client (id=1, proc=0)`）。**这个假设已验证并否定了**：把 `qcom_memshare` 从内核命令行 blacklist 掉后，modem 无崩溃运行时间从约 277 秒延长到约 521 秒，之后仍然崩。
+
+所以 DSM 零长度包不是 memshare 引起的，还得从 kernel 的 `qcom_smd` / diag 通道那条路径上找。
 
 ## 9. 已知限制
 

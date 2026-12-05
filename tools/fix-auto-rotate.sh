@@ -51,11 +51,11 @@ EOS
 systemctl daemon-reload
 systemctl enable auto-rotate >/dev/null 2>&1 || true
 systemctl restart auto-rotate
-sleep 3
+sleep 20
 
 echo "== 3/3 结果 =="
 printf 'auto-rotate: %s / %s\n' "$(systemctl is-enabled auto-rotate 2>&1)" "$(systemctl is-active auto-rotate 2>&1)"
-journalctl -u auto-rotate -n 6 --no-pager 2>/dev/null | tail -6
+journalctl -u auto-rotate -b -n 14 --no-pager 2>/dev/null | tail -6
 
 echo "== 附：SSH 排查用的系统状态 =="
 for u in ssh dbus systemd-logind systemd-journald; do

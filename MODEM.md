@@ -172,6 +172,19 @@ qcom-q6v5-mss 4080000.remoteproc: fatal error received:
 
 之后 AT 口读写返回 `输入/输出错误`，QRTR 上只剩两个服务。**恢复办法是整机重启**（新的 memshare 状态），而不是再 stop/start 一次。所以把它做成了开机自启的 `msm8916-modem-up.service`，只负责"等它起来 → 激活 SIM 会话"，不碰 remoteproc 状态。
 
+
+### 还有一处未解：周期性崩溃
+
+即使不去动 remoteproc，modem 也会在运行 5–10 分钟后崩一次：
+
+```
+qcom-q6v5-mss 4080000.remoteproc: fatal error received:
+  smd_dsm_memcpy.c:297:Invalid packet size 0
+```
+
+恢复后 `state` 回到 `running`，但注册会掉成 `not-registered-searching`，需要再跑一次 `msm8916-modem-up.sh`。
+怀疑是 kernel 侧 `qcom_memshare` 对 modem 的请求回复了零长度包（dmesg 里有 `memshare: Got a request from unknown client (id=1, proc=0)`），modem 固件解析该包时直接 assert。要根治得改内核或补 DT 里的 memshare 客户端描述。
+
 ## 9. 已知限制
 
 - **移动数据用不了**：`msm8917-xiaomi-riva.dtb` 里**没有任何 IPA 节点**（`strings` 查不到 `ipa`/`rmnet`），所以 `ipa2-lite` 驱动永远不会 probe，`wwan0` 只有 `wwan0at0/at1` 两个 AT 口，没有 rmnet 数据口。`qmicli --wds-start-network` 会返回 `QMI protocol error (70): 'InvalidOperation'`。要修得先给设备树补 IPA 节点，属于上游工作。

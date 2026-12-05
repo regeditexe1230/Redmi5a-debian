@@ -157,9 +157,22 @@ qmicli -d qrtr://0 --nas-get-serving-system
 qmicli -d qrtr://0 --nas-network-scan
 ```
 
-实测结果：IMEI `868028034457947`、IMSI `460028507058233`、注册在 CMCC（`MCC 460 / MNC 0`）、`PS: attached`，扫网能同时看到 CMCC / UNICOM / CT。
+实测结果：IMEI `868028034457947`、IMSI `460028507058233`、注册在 CMCC（`MCC 460 / MNC 0`），`CS: attached` + `PS: attached`，`RSSI -71 dBm`、`RSRP -101 dBm`（LTE），扫网能同时看到 CMCC / UNICOM / CT。
 
-## 8. 已知限制
+激活 SIM 会话这一步已经脚本化为 `/usr/local/sbin/msm8916-modem-up.sh` + `msm8916-modem-up.service`（开机自动执行，不重启 remoteproc），AID 从 `--uim-get-card-status` 里 `Application ID:` 的下一行读。
+
+## 8. 别反复 stop/start modem
+
+`echo stop/start > /sys/class/remoteproc/remoteproc0/state` 用来重启 modem 是"安全"的，但**连续做几次之后 modem 会进入每 14 秒一次的崩溃循环**：
+
+```
+qcom-q6v5-mss 4080000.remoteproc: fatal error received:
+  smd_dsm_memcpy.c:297:Invalid packet size 0
+```
+
+之后 AT 口读写返回 `输入/输出错误`，QRTR 上只剩两个服务。**恢复办法是整机重启**（新的 memshare 状态），而不是再 stop/start 一次。所以把它做成了开机自启的 `msm8916-modem-up.service`，只负责"等它起来 → 激活 SIM 会话"，不碰 remoteproc 状态。
+
+## 9. 已知限制
 
 - **移动数据用不了**：`msm8917-xiaomi-riva.dtb` 里**没有任何 IPA 节点**（`strings` 查不到 `ipa`/`rmnet`），所以 `ipa2-lite` 驱动永远不会 probe，`wwan0` 只有 `wwan0at0/at1` 两个 AT 口，没有 rmnet 数据口。`qmicli --wds-start-network` 会返回 `QMI protocol error (70): 'InvalidOperation'`。要修得先给设备树补 IPA 节点，属于上游工作。
 - **卡槽 2 不可用**：`-uim-switch-slot=2` 返回 `error (94): 'NotSupported'`，`-uim-sim-power-on=2` 返回 `error (26): 'NoEffect'`，这块 modem 固件只认 1 号槽。

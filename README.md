@@ -15,7 +15,7 @@ Xiaomi Redmi 5A 的代号是 **riva**，SoC 是 Qualcomm **MSM8917**（Snapdrago
 | 桌面 | ✅ KDE Plasma + SDDM | 跑在 X11 上，Wayland 会话已禁用 |
 | 声音 | ✅ 可用 | 扬声器要靠 codec 寄存器补丁（+30 dB）+ ALSA 路由；麦克风需要 riva 的 UCM 配置，详见 [AUDIO.md](AUDIO.md) |
 | 蓝牙 | ✅ 可用 | `bluez` + `blueman`，记得 `systemctl enable --now bluetooth` |
-| 4G 信号 / 注册 | ✅ 可用 | 要 `rmtfs` 可写、`tqftpserv` 找得到固件、并且让 modem 重建 EFS，详见 [MODEM.md](MODEM.md) |
+| 4G 信号 / 注册 | ✅ 可用 | LTE 已注册（CS+PS attached），要 `rmtfs` 可写、`tqftpserv` 找得到固件、并让 modem 重建 EFS，详见 [MODEM.md](MODEM.md) |
 | 移动数据（上网） | ❌ 不可用 | riva 的设备树里没有 IPA 节点，内核建不出 rmnet 数据通道 |
 | 通话 / GPS | ⚠️ 未验证 | QMI 已通；通话还需要 `q6voiced`，GPS 未测 |
 | 摄像头 | ❌ 不可用 | mainline 的 riva 设备树里没有任何 camera 节点 |

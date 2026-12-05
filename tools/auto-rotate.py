@@ -9,10 +9,14 @@ SCALE = 1.0 / 65536.0
 DRY = os.environ.get("DRY_RUN") == "1"
 DISPLAY = os.environ.get("DISPLAY", ":0")
 TOUCH = os.environ.get("TOUCH_NAME", "generic ft5x06 (51)")
+# libinput applies the calibration matrix TRANSPOSED, and it is ALSO composed
+# with the generic "Coordinate Transformation Matrix" when both are set
+# (setting both rotated the touch input twice).  So: feed the transpose here and
+# keep the generic CTM at identity.
 MATRIX = {
     "normal":   "1 0 0 0 1 0 0 0 1",
-    "left":     "0 1 0 -1 0 1 0 0 1",
-    "right":    "0 -1 1 1 0 0 0 0 1",
+    "left":     "0 -1 1 1 0 0 0 0 1",
+    "right":    "0 1 0 -1 0 1 0 0 1",
     "inverted": "-1 0 1 0 -1 1 0 0 1",
 }
 
@@ -78,7 +82,10 @@ def apply(rot):
         print("would rotate:", rot, flush=True)
         return
     sh("xrandr --output DSI-1 --rotate %s" % rot)
-    sh('xinput set-prop "%s" "Coordinate Transformation Matrix" %s' % (TOUCH, MATRIX[rot]))
+    # neutralise the generic CTM first (it would be composed on top), then set
+    # the libinput calibration matrix
+    sh('xinput set-prop "%s" "Coordinate Transformation Matrix" 1 0 0 0 1 0 0 0 1' % TOUCH)
+    sh('xinput set-prop "%s" "libinput Calibration Matrix" %s' % (TOUCH, MATRIX[rot]))
     print("rotated:", rot, flush=True)
 
 def main():

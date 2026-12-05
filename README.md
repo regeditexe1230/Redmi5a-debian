@@ -27,7 +27,24 @@ riva 的加速度计（`qcom-smgr-accel`）在 mainline 下能出数据，只是
 `in_accel_*_raw`，所以 `iio-sensor-proxy` 认不出它。仓库里带了一个小守护进程绕开这个限制：
 直接读 `/dev/iio:device1` 的样本（stride 24 字节、比例 1/65536），平滑后调用
 `xrandr --output DSI-1 --rotate ...`，同时把触摸屏（`generic ft5x06 (51)`）的
-`Coordinate Transformation Matrix` 一起改掉，否则转完屏触摸会错位。
+`libinput Calibration Matrix` 一起改掉，否则转完屏触摸会错位。
+
+关于触摸矩阵有两个坑，都是实测踩出来的：
+
+1. **真正生效的是 `libinput Calibration Matrix`（xf86-input-libinput 的私有属性），不是通用的 `Coordinate Transformation Matrix`。** 只写后者基本无效。
+2. **两个属性都写会叠乘**（等于多转 180°）。所以脚本每次先把通用 CTM 置为单位矩阵，再写 libinput 那个。
+3. `libinput Rotation Angle` 对坐标**没有**影响，设 90/270 也没用。
+
+本机实测校准结果（`right` 已由真人验证“指哪点哪”，`left`/`inverted` 由 90° 步进推得，未逐一验证）：
+
+| 显示方向 | libinput Calibration Matrix |
+|---|---|
+| `normal` | `1 0 0  0 1 0  0 0 1` |
+| `right` | `0 1 0  -1 0 1  0 0 1` |
+| `inverted` | `-1 0 1  0 -1 1  0 0 1` |
+| `left` | `0 -1 1  1 0 0  0 0 1` |
+
+如果换成别的面板/触摸 IC，这几个数要重测——把手机横过来，逐个候选试“指哪点哪”即可。
 
 ```bash
 install -m 755 tools/auto-rotate.py /usr/local/sbin/auto-rotate.py

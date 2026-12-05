@@ -21,6 +21,46 @@ Xiaomi Redmi 5A 的代号是 **riva**，SoC 是 Qualcomm **MSM8917**（Snapdrago
 | 摄像头 | ❌ 不可用 | mainline 的 riva 设备树里没有任何 camera 节点 |
 | USB OTG | ❌ 不可用 | postmarketOS 对 riva 也标 Broken |
 
+## 屏幕自动旋转
+
+riva 的加速度计（`qcom-smgr-accel`）在 mainline 下能出数据，只是它只有 IIO 缓冲通道、没有
+`in_accel_*_raw`，所以 `iio-sensor-proxy` 认不出它。仓库里带了一个小守护进程绕开这个限制：
+直接读 `/dev/iio:device1` 的样本（stride 24 字节、比例 1/65536），平滑后调用
+`xrandr --output DSI-1 --rotate ...`，同时把触摸屏（`generic ft5x06 (51)`）的
+`Coordinate Transformation Matrix` 一起改掉，否则转完屏触摸会错位。
+
+```bash
+install -m 755 tools/auto-rotate.py /usr/local/sbin/auto-rotate.py
+cat > /usr/local/sbin/auto-rotate-run.sh <<'EOS'
+#!/bin/sh
+export DISPLAY=:0
+export XAUTHORITY=/home/kali/.Xauthority
+exec /usr/bin/python3 /usr/local/sbin/auto-rotate.py
+EOS
+chmod 755 /usr/local/sbin/auto-rotate-run.sh
+
+cat > /etc/systemd/system/auto-rotate.service <<'EOS'
+[Unit]
+Description=Rotate the DSI panel with the accelerometer
+After=graphical.target
+ConditionPathExists=/dev/iio:device1
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/auto-rotate-run.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOS
+systemctl daemon-reload && systemctl enable --now auto-rotate.service
+```
+
+注意两点：`XAUTHORITY` 要指向**当前登录用户**的授权文件（root 也要读到它，否则 `xrandr` 报
+`Can't open display`）；另外如果上次实例是异常退出的，IIO 缓冲区可能还停在 enable 状态，
+脚本启动时会先把它关掉再开，否则会拿到 `Device or resource busy`。
+
 ## 硬件
 
 - SoC：Qualcomm MSM8917（Snapdragon 425），4×Cortex-A53 @1.4 GHz，Adreno 308

@@ -13,7 +13,11 @@ Xiaomi Redmi 5A 的代号是 **riva**，SoC 是 Qualcomm **MSM8917**（Snapdrago
 | 触摸 | ✅ 可用 | 设备树里是 `edt,edt-ft5306` / `goodix,gt911` |
 | Wi-Fi | ✅ 可用 | WCNSS，固件由手机自身的分区加载 |
 | 桌面 | ✅ KDE Plasma + SDDM | 跑在 X11 上，Wayland 会话已禁用 |
-| 声音 / 通话 / 蓝牙 / GPS | ⚠️ 未验证 | mainline 有驱动，但没有在这台机器上测过 |
+| 声音 | ✅ 可用 | 扬声器要靠 codec 寄存器补丁（+30 dB）+ ALSA 路由；麦克风需要 riva 的 UCM 配置，详见 [AUDIO.md](AUDIO.md) |
+| 蓝牙 | ✅ 可用 | `bluez` + `blueman`，记得 `systemctl enable --now bluetooth` |
+| 4G 信号 / 注册 | ✅ 可用 | 要 `rmtfs` 可写、`tqftpserv` 找得到固件、并且让 modem 重建 EFS，详见 [MODEM.md](MODEM.md) |
+| 移动数据（上网） | ❌ 不可用 | riva 的设备树里没有 IPA 节点，内核建不出 rmnet 数据通道 |
+| 通话 / GPS | ⚠️ 未验证 | QMI 已通；通话还需要 `q6voiced`，GPS 未测 |
 | 摄像头 | ❌ 不可用 | mainline 的 riva 设备树里没有任何 camera 节点 |
 | USB OTG | ❌ 不可用 | postmarketOS 对 riva 也标 Broken |
 

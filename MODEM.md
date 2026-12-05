@@ -1,0 +1,167 @@
+# 让 riva 的 4G modem 在 mainline 下工作
+
+riva 的 modem 是 Qualcomm 的 MSS（modem 子系统），固件在手机自己的 `modem` 分区里，由 postmarketOS 的 `msm-firmware-loader` 挂到 `/run/msm-firmware-loader/`。
+内核用 `qcom-q6v5-mss` 把它当 remoteproc 拉起来，用户空间靠两个小服务配合：
+
+- **`rmtfs`** —— 让 modem 读写自己的 EFS/NV 分区（`modemst1`、`modemst2`、`fsg`、`fsc`）；
+- **`tqftpserv`** —— 通过 QFTP 把 MCFG 等固件文件喂给 modem。
+
+两者缺一不可。缺 `rmtfs` 时 modem 会以每 41 秒一次的频率崩溃：
+
+```
+qcom-q6v5-mss 4080000.remoteproc: fatal error received:
+  dog.c:1522:Watchdog detects stalled initialization
+```
+
+## 1. 安装
+
+```sh
+apt-get install -y --no-install-recommends rmtfs tqftpserv
+systemctl enable rmtfs tqftpserv
+```
+
+## 2. 把 rmtfs 改成可写（关键）
+
+发行版自带的 unit 是只读的（`/usr/bin/rmtfs -r -P -s`）。只读时 modem 拿不到也写不进 NV，射频起不来，表现为 `AT+CSQ` 永远是 `99,99`。
+
+```sh
+mkdir -p /etc/systemd/system/rmtfs.service.d
+cat > /etc/systemd/system/rmtfs.service.d/writable.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/rmtfs -P -s
+EOF
+systemctl daemon-reload && systemctl restart rmtfs
+```
+
+## 3. 给 tqftpserv 准备好固件目录
+
+`tqftpserv` 按固定路径找 MCFG，而 `msm-firmware-loader` 把固件挂在 `/run/msm-firmware-loader/mnt/modem/image`，路径对不上，日志里会是：
+
+```
+tqftpserv: unable to open /readonly/firmware/image/modem_pr/mcfg/configs/mcfg_hw/mbn_hw.dig (2), reject
+```
+
+建一个 oneshot 服务把两条路径接起来（`tqftpserv` 二进制里内置的候选根都要覆盖）：
+
+```sh
+cat > /usr/local/sbin/readonly-firmware.sh <<'EOF'
+#!/bin/sh
+SRC=/run/msm-firmware-loader/mnt/modem/image
+[ -d "$SRC" ] || exit 0
+mkdir -p /firmware /lib/firmware /readonly/firmware /readonly/vendor/firmware_mnt
+for p in /firmware/image /readonly/firmware/image /readonly/vendor/firmware_mnt/image; do
+  [ -L "$p" ] || rm -rf "$p"
+  ln -sfn "$SRC" "$p"
+done
+for p in /lib/firmware/modem_pr /readonly/firmware/modem_pr; do
+  [ -L "$p" ] || rm -rf "$p"
+  ln -sfn "$SRC/modem_pr" "$p"
+done
+EOF
+chmod 755 /usr/local/sbin/readonly-firmware.sh
+
+cat > /etc/systemd/system/readonly-firmware.service <<'EOF'
+[Unit]
+Description=Expose modem firmware where tqftpserv looks for it
+After=msm-firmware-loader.service
+Wants=msm-firmware-loader.service
+Before=tqftpserv.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/readonly-firmware.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload && systemctl enable --now readonly-firmware.service
+systemctl restart tqftpserv
+```
+
+## 4. 启动 modem
+
+```sh
+echo start > /sys/class/remoteproc/remoteproc0/state
+cat /sys/class/remoteproc/remoteproc0/state     # 应为 running
+```
+
+正常的话 `dmesg` 里会依次出现：
+
+```
+Booting fw image mba.mbn
+MBA booted without debug policy, loading mpss
+remote processor 4080000.remoteproc is now up
+memshare: Got a request from unknown client (id=1, proc=0)
+wwan wwan0: port wwan0at0 attached
+```
+
+此时 `/dev/wwan0at0`、`/dev/wwan0at1` 出现，`AT` 命令可用。
+
+## 5. 激活 UIM 会话（SIM 才会 READY）
+
+modem 起来后 SIM 默认还是 `+CME ERROR: SIM busy`，必须先给它开一个 provision 会话（相当于 postmarketOS 的 `msm-modem-uim-selection` 做的事）：
+
+```sh
+qmicli -d qrtr://0 --uim-change-provisioning-session=\
+"session-type=primary-gw-provisioning,activate=yes,slot=1,\
+aid=A0000000871002FF86FFFF89FFFFFFFF"
+```
+
+AID 从 `qmicli -d qrtr://0 --uim-get-card-status` 里抄，不同运营商的 USIM 可能不同。
+成功之后：
+
+```sh
+echo -e 'AT+CPIN?\r' > /dev/wwan0at1     # +CPIN: READY
+echo -e 'AT+CFUN=1\r' > /dev/wwan0at1    # 打开射频
+```
+
+> 重启 modem 这个会话就丢了，要重新执行一次。
+
+## 6. 如果信号还是 99,99：重建 EFS
+
+这是这台机器上最关键的一步。**安卓系统留下的 EFS 和 mainline 下的 modem 固件不兼容**，射频前端根本不上电，`AT+CSQ` 恒为 `99,99`、扫描不到任何小区、`ATI` 里连 IMEI 都没有。
+
+**先备份**（`modemst1` 和 `modemst2` 各 4 MiB）：
+
+```sh
+mkdir -p /root/modem-backup
+for p in modemst1 modemst2 fsg; do
+  dd if=/dev/disk/by-partlabel/$p of=/root/modem-backup/$p.img bs=1M conv=fsync
+done
+dd if=/dev/disk/by-partlabel/fsc of=/root/modem-backup/fsc.img bs=1M conv=fsync
+```
+
+然后把 modem 的两块 NV 分区清零，让固件用 `fsg` 里的出厂数据重建：
+
+```sh
+echo stop > /sys/class/remoteproc/remoteproc0/state
+systemctl stop rmtfs
+dd if=/dev/zero of=/dev/disk/by-partlabel/modemst1 bs=1M count=4 conv=fsync
+dd if=/dev/zero of=/dev/disk/by-partlabel/modemst2 bs=1M count=4 conv=fsync
+systemctl start rmtfs
+echo start > /sys/class/remoteproc/remoteproc0/state
+```
+
+重建成功后 `modemst1/2` 的哈希会变，`ATI` 里出现 IMEI，`AT+CSQ` 从 `99,99` 变成真实值（实测 `22,99` ≈ -73 dBm），`qmicli --nas-get-serving-system` 显示 `registered` 且 `PS: attached`。
+
+回滚就是把备份 dd 回原分区，重启 modem。
+
+## 7. 验证
+
+```sh
+qmicli -d qrtr://0 --dms-get-ids       # IMEI
+# IMSI: 直接发 AT+CIMI
+qmicli -d qrtr://0 --nas-get-serving-system
+qmicli -d qrtr://0 --nas-network-scan
+```
+
+实测结果：IMEI `868028034457947`、IMSI `460028507058233`、注册在 CMCC（`MCC 460 / MNC 0`）、`PS: attached`，扫网能同时看到 CMCC / UNICOM / CT。
+
+## 8. 已知限制
+
+- **移动数据用不了**：`msm8917-xiaomi-riva.dtb` 里**没有任何 IPA 节点**（`strings` 查不到 `ipa`/`rmnet`），所以 `ipa2-lite` 驱动永远不会 probe，`wwan0` 只有 `wwan0at0/at1` 两个 AT 口，没有 rmnet 数据口。`qmicli --wds-start-network` 会返回 `QMI protocol error (70): 'InvalidOperation'`。要修得先给设备树补 IPA 节点，属于上游工作。
+- **卡槽 2 不可用**：`-uim-switch-slot=2` 返回 `error (94): 'NotSupported'`，`-uim-sim-power-on=2` 返回 `error (26): 'NoEffect'`，这块 modem 固件只认 1 号槽。
+- **语音未打通**：`CS: detached`，通话还需要 `q6voiced` 之类的语音通路。
+- ModemManager 接管不了（`at least a QMI port is required`），因为 QMI 走的是 QRTR 节点 0 而不是 `/dev/wwan*qmi*`；所有操作直接用 `qmicli` / `AT` 完成。

@@ -193,3 +193,12 @@ qcom-q6v5-mss 4080000.remoteproc: fatal error received:
 - **卡槽 2 不可用**：`-uim-switch-slot=2` 返回 `error (94): 'NotSupported'`，`-uim-sim-power-on=2` 返回 `error (26): 'NoEffect'`，这块 modem 固件只认 1 号槽。
 - **语音未打通**：`CS: detached`，通话还需要 `q6voiced` 之类的语音通路。
 - ModemManager 接管不了（`at least a QMI port is required`），因为 QMI 走的是 QRTR 节点 0 而不是 `/dev/wwan*qmi*`；所有操作直接用 `qmicli` / `AT` 完成。
+
+## 10. 崩溃后的自动恢复
+
+因为周期性崩溃暂时治不了，加了两个 unit 让 4G"崩了也能自己回来"：
+
+- `msm8916-modem-up.service`：开机等 modem 起来 → 读 AID → 激活 USIM 会话 → `AT+CFUN=1`；
+- `msm8916-modem-watch.timer`（`OnBootSec=3min`、`OnUnitActiveSec=2min`）：每两分钟查一次 `--nas-get-serving-system`，一旦发现不是 `registered` 就再跑一遍上面的 bring-up。
+
+实测崩溃后约两分钟内会自动恢复到 `registered`。

@@ -17,6 +17,8 @@ Xiaomi Redmi 5A 的代号是 **riva**，SoC 是 Qualcomm **MSM8917**（Snapdrago
 | 蓝牙 | ✅ 可用 | `bluez` + `blueman`，记得 `systemctl enable --now bluetooth` |
 | 4G 信号 / 注册 | ✅ 可用 | LTE 已注册（CS+PS attached），要 `rmtfs` 可写、`tqftpserv` 找得到固件、并让 modem 重建 EFS，详见 [MODEM.md](MODEM.md) |
 | 移动数据（上网） | ❌ 不可用 | riva 的设备树里没有 IPA 节点，内核建不出 rmnet 数据通道 |
+| 通知灯 | ✅ 可用 | AW2013（I²C 0x45），需要给 dtb 补节点，见「通知灯」一节 |
+| 屏幕自动旋转 | ✅ 可用 | 读 IIO 缓冲 + xrandr，见「屏幕自动旋转」一节 |
 | 通话 / GPS | ⚠️ 未验证 | QMI 已通；通话还需要 `q6voiced`，GPS 未测 |
 | 摄像头 | ❌ 不可用 | mainline 的 riva 设备树里没有任何 camera 节点 |
 | USB OTG | ❌ 不可用 | postmarketOS 对 riva 也标 Broken |
@@ -96,7 +98,63 @@ cat /sys/bus/iio/devices/iio:device1/buffer/enable    # 应为 1
 journalctl -u auto-rotate -b | grep -E "hb |rotated" # 每 60 秒一条 hb，转屏时一条 rotated
 ```
 
-`hb g=9.8 orient=None cur=right` 里 `orient=None` 是正常的：手机平放时重力在 z 轴，按设计不转屏。
+`hb g=9.8 orient=None` 里 `orient=None` 是正常的：手机平放时重力在 z 轴，按设计不转屏。
+
+## 通知灯
+
+红米 5A 的白色指示灯是一颗 **AW2013** LED 控制器，挂在 `i2c@78b6000`（blsp1_i2c2）的
+**0x45** 地址上。内核侧是现成的（`CONFIG_LEDS_AW2013=m`），但**原厂/上游早期的设备树里没有这个
+节点**，所以 `ls /sys/class/leds/` 里只有 `mmc0::`、`mmc1::`，看起来像"这台机器没有灯"。
+
+把这个节点加进 dtb 就有了（`tools/add-led-node.sh` 会自动做这件事，含备份）：
+
+```dts
+&blsp1_i2c2 {                   /* i2c@78b6000 */
+	led-controller@45 {
+		compatible = "awinic,aw2013";
+		reg = <0x45>;
+		vcc-supply = <&pm8937_l10>;   /* 2.8 V */
+		vio-supply = <&pm8937_l5>;    /* 1.8 V */
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			led-max-microamp = <5000>;
+			function = LED_FUNCTION_INDICATOR;
+			color = LED_COLOR_ID_WHITE;
+		};
+	};
+};
+```
+
+两个关键点，都是实测踩出来的：
+
+1. **`vcc-supply` / `vio-supply` 必须有。** 芯片的供电要由驱动去开；用
+   `/sys/bus/i2c/devices/i2c-0/new_device` 手工实例化时只能拿到 dummy regulator，芯片不上电，
+   `i2cdetect` 在整个总线上都看不到 0x45（连同一总线上的 tps65132 也不回应），于是很容易误判成
+   「硬件没有灯」。
+2. 这是挂在 I²C 总线下的子节点，**探针失败不会影响开机**（最坏是灯不亮），但仍然建议先备份 dtb。
+
+改完重启即可：
+
+```bash
+ls /sys/class/leds/                       # 应出现 white:indicator
+echo 255 > /sys/class/leds/white:indicator/brightness
+echo heartbeat > /sys/class/leds/white:indicator/trigger
+```
+
+想开机就呼吸灯，用 udev 规则固定（本机已配）：
+
+```bash
+cat > /etc/udev/rules.d/60-led-indicator.rules <<'EOF'
+SUBSYSTEM=="leds", KERNEL=="white:indicator", ATTR{trigger}="heartbeat"
+EOF
+udevadm control --reload-rules && udevadm trigger --subsystem-match=leds --action=add
+```
+
+可用触发器：`cat /sys/class/leds/white:indicator/trigger` 会列出全部（`heartbeat`、`timer`、
+`mmc0`、`usb-gadget`、`kbd-capslock` 等）。亮度范围 0–255。
 
 ## 硬件
 

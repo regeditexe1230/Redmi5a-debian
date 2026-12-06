@@ -151,6 +151,9 @@ cat > /usr/local/sbin/led-charging.sh <<'EOS'
 #!/bin/sh
 LED=/sys/class/leds/white:indicator
 CHG=/sys/class/power_supply/bq256xx-charger/online
+# 开机时 LED class 设备可能还没出现（驱动更早 probe），最多等 60 秒
+i=0
+while [ ! -e "$LED" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i+1)); done
 [ -e "$LED" ] || exit 0
 printf none > "$LED/trigger" 2>/dev/null || true     # 有 trigger 时 brightness 会被它接管
 prev=""

@@ -141,20 +141,52 @@ journalctl -u auto-rotate -b | grep -E "hb |rotated" # 每 60 秒一条 hb，转
 ```bash
 ls /sys/class/leds/                       # 应出现 white:indicator
 echo 255 > /sys/class/leds/white:indicator/brightness
-echo heartbeat > /sys/class/leds/white:indicator/trigger
 ```
 
-想开机就呼吸灯，用 udev 规则固定（本机已配）：
+默认把它当**充电指示灯**用：插上充电器亮、拔掉灭。做法是一个两秒轮询的小服务（比 udev 规则可靠，
+`power_supply` 的 `change` 事件不一定都会派发到 udev）：
 
 ```bash
-cat > /etc/udev/rules.d/60-led-indicator.rules <<'EOF'
-SUBSYSTEM=="leds", KERNEL=="white:indicator", ATTR{trigger}="heartbeat"
-EOF
-udevadm control --reload-rules && udevadm trigger --subsystem-match=leds --action=add
+cat > /usr/local/sbin/led-charging.sh <<'EOS'
+#!/bin/sh
+LED=/sys/class/leds/white:indicator
+CHG=/sys/class/power_supply/bq256xx-charger/online
+[ -e "$LED" ] || exit 0
+printf none > "$LED/trigger" 2>/dev/null || true     # 有 trigger 时 brightness 会被它接管
+prev=""
+while :; do
+	on=$(cat "$CHG" 2>/dev/null)
+	if [ "$on" != "$prev" ]; then
+		if [ "$on" = "1" ]; then echo 255 > "$LED/brightness"; else echo 0 > "$LED/brightness"; fi
+		prev="$on"
+	fi
+	sleep 2
+done
+EOS
+chmod 755 /usr/local/sbin/led-charging.sh
+
+cat > /etc/systemd/system/led-charging.service <<'EOS'
+[Unit]
+Description=Notification LED as charging indicator
+After=multi-user.target
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/led-charging.sh
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOS
+systemctl daemon-reload && systemctl enable --now led-charging.service
 ```
 
-可用触发器：`cat /sys/class/leds/white:indicator/trigger` 会列出全部（`heartbeat`、`timer`、
-`mmc0`、`usb-gadget`、`kbd-capslock` 等）。亮度范围 0–255。
+充电状态来自 `bq256xx-charger`：`/sys/class/power_supply/bq256xx-charger/online`（1=插着）。
+
+想换成别的效果也很简单：
+
+- 呼吸灯：`echo heartbeat > /sys/class/leds/white:indicator/trigger`（先把上面的服务停掉，否则会被它改回 `none`）；
+- 可用触发器：`cat /sys/class/leds/white:indicator/trigger` 会列出全部（`heartbeat`、`timer`、
+  `mmc0`、`usb-gadget`、`kbd-capslock` 等）；亮度范围 0–255。
 
 ## 硬件
 

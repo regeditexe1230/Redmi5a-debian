@@ -244,3 +244,42 @@ $ curl --interface wwan0 --max-time 15 http://www.baidu.com/ -o /dev/null -w "%{
 
 APN 默认 `cmnet`（中国移动），换卡时改 `/usr/local/sbin/modem-data.sh` 顶部的 `APN=` 或 `systemctl edit modem-data.service` 加环境变量即可。
 
+## 12. DNS：关掉 Wi-Fi 还能上网的关键
+
+只给手机配了 Wi-Fi 路由器的 DNS 时，**关掉 Wi-Fi 后所有域名解析都会失败**——此时 TCP 其实是通的（用 `curl --interface wwan0 https://www.baidu.com` 可以验证返回 200），但浏览器会显示「没有网络」。
+
+另外，**运营商下发的 DNS 不一定可用**。这台机器实测（中国移动卡）：
+
+| DNS | 结果 |
+|---|---|
+| 112.4.12.200（运营商下发） | 超时（即使加了到 wwan0 的直连路由也不回包） |
+| 112.4.1.36（运营商下发） | 超时 |
+| 223.5.5.5（阿里） | 正常，31 字节应答 |
+| 119.29.29.29（DNSPod） | 正常，75 字节应答 |
+
+做法：关掉 NetworkManager 的 DNS 管理，自己写一份静态清单。
+
+```sh
+cat > /etc/NetworkManager/conf.d/90-dns-none.conf <<'CONF'
+[main]
+dns=none
+CONF
+
+cat > /etc/resolv.conf <<'RESOLV'
+# 本地静态文件（NM 设了 dns=none，不会再覆写）
+nameserver 192.168.2.1      # Wi-Fi 时用路由器
+nameserver 223.5.5.5        # 关掉 Wi-Fi 后靠这两个
+nameserver 119.29.29.29
+RESOLV
+chmod 644 /etc/resolv.conf
+systemctl reload NetworkManager
+```
+
+验证某个 DNS 是否真能走 4G（不影响默认路由，SSH 不会断）：
+
+```sh
+GW=$(ip route show dev wwan0 | awk '/via/{print $3; exit}')
+ip route replace 223.5.5.5/32 via "$GW" dev wwan0
+getent hosts www.baidu.com          # 或自己发一个 DNS 查询
+ip route del 223.5.5.5/32
+```

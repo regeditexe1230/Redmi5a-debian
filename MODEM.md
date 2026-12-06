@@ -189,10 +189,9 @@ qcom-q6v5-mss 4080000.remoteproc: fatal error received:
 
 ## 9. 已知限制
 
-- **移动数据用不了**：`msm8917-xiaomi-riva.dtb` 里**没有任何 IPA 节点**（`strings` 查不到 `ipa`/`rmnet`），所以 `ipa2-lite` 驱动永远不会 probe，`wwan0` 只有 `wwan0at0/at1` 两个 AT 口，没有 rmnet 数据口。`qmicli --wds-start-network` 会返回 `QMI protocol error (70): 'InvalidOperation'`。要修得先给设备树补 IPA 节点，属于上游工作。
 - **卡槽 2 不可用**：`-uim-switch-slot=2` 返回 `error (94): 'NotSupported'`，`-uim-sim-power-on=2` 返回 `error (26): 'NoEffect'`，这块 modem 固件只认 1 号槽。
 - **语音未打通**：`CS: detached`，通话还需要 `q6voiced` 之类的语音通路。
-- ModemManager 接管不了（`at least a QMI port is required`），因为 QMI 走的是 QRTR 节点 0 而不是 `/dev/wwan*qmi*`；所有操作直接用 `qmicli` / `AT` 完成。
+- ModemManager 只有在 `wwan0` 出现之后才愿意接管（见第 11 节）；在此之前它报 `Failed to find a net port in the QMI modem`。
 
 ## 10. 崩溃后的自动恢复
 
@@ -202,3 +201,46 @@ qcom-q6v5-mss 4080000.remoteproc: fatal error received:
 - `msm8916-modem-watch.timer`（`OnBootSec=3min`、`OnUnitActiveSec=2min`）：每两分钟查一次 `--nas-get-serving-system`，一旦发现不是 `registered` 就再跑一遍上面的 bring-up。
 
 实测崩溃后约两分钟内会自动恢复到 `registered`。
+
+## 11. 移动数据（bam-dmux + DPM）
+
+之前以为「riva 没有 IPA 节点所以数据永远不通」，**结论是错的**：这块 SoC 上数据根本不走 IPA，而是走 `bam-dmux`。
+
+缺的那一步是 **DPM（Data Port Mapper）打开 bam-dmux 的数据端点**：
+
+```bash
+qmicli -pd qrtr://0 --dpm-open-port=hw-data-ep-type=bam-dmux,hw-data-ep-iface-number=1,hw-data-rx-id=1,hw-data-tx-id=1
+# Successfully opened the port
+```
+
+这正是 postmarketOS 里 `msm-modem-wwan-port` 这个包干的事（源码见 pmaports `modem/msm-modem-wwan-port`）。执行后立刻出现 `wwan0` 网络接口（`<POINTOPOINT,NOARP>`），ModemManager 随即可以接管 modem：
+
+```
+mmcli -L
+/org/freedesktop/ModemManager1/Modem/0 [QUALCOMM INCORPORATED] 0
+```
+
+建立承载：
+
+```bash
+mmcli -m any --simple-connect="apn=cmnet,ip-type=ipv4"
+mmcli -b 0      # interface: wwan0 / address: 10.42.54.32 / prefix: 26 / gateway: 10.42.54.33
+```
+
+**关键坑**：ModemManager 只负责把 QMI 会话建起来，`simple-connect` 之后**不会**把地址写到 `wwan0` 上（`ip addr show wwan0` 还是空的）。需要自己把 bearer 里的 address/prefix/gateway 读出来配上去——这一步已经写成脚本：
+
+- `tools/modem-data.sh`：确保 DPM 端口打开 → 等注册 → `mmcli --simple-connect` → 解析 bearer → `ip addr replace` + `ip route replace default ... metric 700`。
+  - `metric 700` 比 Wi-Fi 的 600 大，所以**有 Wi-Fi 时走 Wi-Fi，Wi-Fi 断了 4G 自动顶上**。
+  - 每次 modem 崩溃/重启后 `wwan0` 会消失，脚本会重新 `--dpm-open-port`。
+- `modem-data.service`（oneshot，`After=ModemManager.service rmtfs.service`）+ `modem-data.timer`（`OnBootSec=25s`、`OnUnitActiveSec=30s`），每 30 秒自检一次。
+- `/etc/NetworkManager/conf.d/99-modem-unmanaged.conf` 里把 `qrtr0` 设为 unmanaged，避免 NM 和脚本抢同一个 modem（NM 的 gsm 连接建出来的 bearer 是 `ipv4v6`，在这块 modem 上拿不到 IPv4 地址）。
+
+实测：
+
+```
+$ curl --interface wwan0 --max-time 15 http://www.baidu.com/ -o /dev/null -w "%{http_code} %{time_total}s"
+200 1.334930s
+```
+
+APN 默认 `cmnet`（中国移动），换卡时改 `/usr/local/sbin/modem-data.sh` 顶部的 `APN=` 或 `systemctl edit modem-data.service` 加环境变量即可。
+

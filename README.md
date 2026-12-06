@@ -59,7 +59,6 @@ chmod 755 /usr/local/sbin/auto-rotate-run.sh
 cat > /etc/systemd/system/auto-rotate.service <<'EOS'
 [Unit]
 Description=Rotate the DSI panel with the accelerometer
-After=graphical.target
 ConditionPathExists=/dev/iio:device1
 
 [Service]
@@ -74,9 +73,30 @@ EOS
 systemctl daemon-reload && systemctl enable --now auto-rotate.service
 ```
 
-注意两点：`XAUTHORITY` 要指向**当前登录用户**的授权文件（root 也要读到它，否则 `xrandr` 报
-`Can't open display`）；另外如果上次实例是异常退出的，IIO 缓冲区可能还停在 enable 状态，
-脚本启动时会先把它关掉再开，否则会拿到 `Device or resource busy`。
+注意几点，都是开机/重启场景实测踩出来的：
+
+1. **不要写 `After=graphical.target`。** 它和 `WantedBy=multi-user.target` 会构成 ordering cycle
+   （`multi-user.target/stop` ← `graphical.target/stop` ← `auto-rotate.service/stop`），systemd
+   为了打破循环会删掉关机的 stop 作业——表现为「重启后自动旋转就没了」。服务自己会等 X 就绪，
+   不需要显式依赖图形目标。
+2. `XAUTHORITY` 要指向**当前登录用户**的授权文件（root 也要读到它，否则 `xrandr` 报
+   `Can't open display`）。
+3. **开机那一刻 `buffer/enable` 写不进去。** 传感器驱动/ADSP 还没就绪时 `echo 1 > buffer/enable`
+   会失败（`rc=1`，`/dev/iio:device1` 报「设备或资源忙」），等几秒或重启服务才能成功。旧写法把异常
+   吞掉且不重试，于是进程活着但一个样本都收不到——「服务是 active，屏幕却永远不转」就是这个。
+   现在的脚本会**写入后读回校验、最多重试 40 次**（每次 0.5 秒）。
+4. 数据流中断（比如 ADSP 重启）时，脚本静默 5 秒就会关掉 fd、重新 enable、重开流。
+5. 上次实例异常退出时缓冲区可能还停在 enable 状态，脚本启动时会先关再开，否则 `Device or resource busy`。
+
+排查时先看这三样：
+
+```bash
+systemctl status auto-rotate --no-pager
+cat /sys/bus/iio/devices/iio:device1/buffer/enable    # 应为 1
+journalctl -u auto-rotate -b | grep -E "hb |rotated" # 每 60 秒一条 hb，转屏时一条 rotated
+```
+
+`hb g=9.8 orient=None cur=right` 里 `orient=None` 是正常的：手机平放时重力在 z 轴，按设计不转屏。
 
 ## 硬件
 
